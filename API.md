@@ -311,17 +311,17 @@ Execute the complete GW-AGN crossmatching pipeline.
 - `milliquas_csv` (str): Path to Milliquas catalog CSV
 - `sigma_cut` (str): Sigma cut for filtering (default: "2sigma")
 
-**Returns:**
-- `candidates` (DataFrame): Final candidate AGN list
-- `ra_deg` (float): Event RA in degrees
-- `dec_deg` (float): Event Dec in degrees
-- `url` (str): Skymap URL used
+**Returns:** a 5-tuple, identical on every exit path
+- `candidates` (DataFrame): Final candidate AGN list (empty if the search ended early)
+- `ra_deg`, `dec_deg` (ndarray): RA and Dec of the skymap pixels in degrees
+- `url` (str or None): ALeRCE viewer link for the candidates (`None` if the search ended early)
+- `mjd_obs` (float): Observation MJD from the skymap header
 
 **Example:**
 ```python
 from gw_agn_watcher import main_pipeline
 
-candidates, ra, dec, url = main_pipeline.run_pipeline(
+candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(
     skymap_url="https://example.com/skymap.fits",
     milliquas_csv="milliquas.csv"
 )
@@ -363,14 +363,14 @@ Utilities for parsing LVK public alerts from GCN.
 from gw_agn_watcher import main_pipeline
 
 # Run the full pipeline
-candidates, ra, dec, url = main_pipeline.run_pipeline(
+candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(
     skymap_url="https://gracedb.ligo.org/superevents/S230529M/files/bayestar.fits",
     milliquas_csv="path/to/milliquas.csv",
     sigma_cut="2sigma"
 )
 
 print(f"Found {len(candidates)} candidate AGN counterparts")
-print(candidates[['oid', 'agn_name', 'redshift']].head())
+print(candidates[['oid', 'agn', 'z']].head())  # 'agn' and 'z' come from the Milliquas match
 ```
 
 ---
