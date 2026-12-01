@@ -333,7 +333,7 @@ candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(
 
 Save the candidates returned by `run_pipeline` to a [SkyPortal](https://github.com/skyportal/skyportal) instance.
 
-#### `export_candidates(candidates, url, token, group_ids=None, event_id=None, taxonomy_id=None, class_map=None, detections=None, instrument_id=None, dry_run=True)`
+#### `export_candidates(candidates, url, token, group_ids=None, event_id=None, taxonomy_id=None, class_map=None, detections=None, instrument_id=None, dry_run=True, min_interval=0.25, max_retries=5)`
 
 Each candidate becomes a source (`POST /api/sources`) with an annotation (`POST /api/sources/<id>/annotations`). Optionally it also posts classifications and photometry. **Nothing is sent unless `dry_run=False`.**
 
@@ -342,6 +342,7 @@ Each candidate becomes a source (`POST /api/sources`) with an annotation (`POST 
 **Notes:**
 - `group_ids`, `instrument_id` and `taxonomy_id` differ between SkyPortal instances, so they are arguments.
 - The source redshift is that of the matched Milliquas AGN, not of the transient.
+- Requests are spaced by `min_interval` seconds and retried on HTTP 429 (up to `max_retries` times, honoring `Retry-After`), because SkyPortal rate-limits clients (5 requests/second by default). Set `min_interval=0` to disable the spacing.
 - Annotations use one origin per GW event (`gw_agn_watcher_<event>`), because SkyPortal allows one annotation per source and origin.
 - Photometry is sent with `PUT`, so re-running is safe. Classifications are not de-duplicated by SkyPortal: post them once per source.
 

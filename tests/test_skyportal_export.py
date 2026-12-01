@@ -39,11 +39,15 @@ def detections():
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, body=None):
+    def __init__(self, status_code=200, body=None, headers=None, json_error=False):
         self.status_code = status_code
         self._body = body if body is not None else {"status": "success", "data": {}}
+        self.headers = headers or {}
+        self._json_error = json_error
 
     def json(self):
+        if self._json_error:
+            raise ValueError("not JSON")  # like nginx's HTML 429 page
         return self._body
 
 
@@ -53,6 +57,7 @@ class FakeSession:
     calls = []
     fail_paths = ()
     fail_message = "bad request"
+    queue = []  # responses to return first, in order (e.g. a 429)
 
     def __init__(self):
         self.headers = {}
@@ -61,6 +66,8 @@ class FakeSession:
         FakeSession.calls.append(
             {"method": method, "url": url, "json": json, "headers": dict(self.headers)}
         )
+        if FakeSession.queue:
+            return FakeSession.queue.pop(0)
         if any(url.endswith(p) for p in FakeSession.fail_paths):
             return FakeResponse(400, {"status": "error", "message": FakeSession.fail_message})
         return FakeResponse()
@@ -71,7 +78,16 @@ def fake_session(monkeypatch):
     FakeSession.calls = []
     FakeSession.fail_paths = ()
     FakeSession.fail_message = "bad request"
+    FakeSession.queue = []
     monkeypatch.setattr(sp.requests, "Session", FakeSession)
+
+
+@pytest.fixture(autouse=True)
+def sleeps(monkeypatch):
+    """Record waits instead of sleeping, so tests stay fast."""
+    recorded = []
+    monkeypatch.setattr(sp.time, "sleep", recorded.append)
+    return recorded
 
 
 def test_source_payload_with_redshift(candidates):
@@ -220,3 +236,54 @@ def test_duplicate_oid_rows_are_posted_once(candidates):
     doubled = pd.concat([candidates.iloc[[0]], candidates.iloc[[0]]], ignore_index=True)
     sp.export_candidates(doubled, "https://x", "t", dry_run=False)
     assert [c["url"] for c in FakeSession.calls].count("https://x/api/sources") == 1
+
+
+# ---------------------------------------------------------------- rate limiting
+def _rate_limited(**kwargs):
+    return FakeResponse(429, json_error=True, **kwargs)
+
+
+def test_429_is_retried_then_succeeds(candidates, sleeps):
+    FakeSession.queue = [_rate_limited(), _rate_limited()]
+    report = sp.export_candidates(candidates.iloc[[0]], "https://x", "t", dry_run=False, min_interval=0)
+    assert report.loc[report["step"] == "source", "status"].item() == "ok"
+    assert len(FakeSession.calls) == 2 + 2  # source: 3 tries (2x429) ... plus annotation
+    assert sleeps[:2] == [1.0, 2.0]  # exponential backoff without Retry-After
+
+
+def test_retry_after_header_is_honoured_and_capped(candidates, sleeps):
+    FakeSession.queue = [_rate_limited(headers={"Retry-After": "3"}),
+                         _rate_limited(headers={"Retry-After": "999"})]
+    sp.export_candidates(candidates.iloc[[0]], "https://x", "t", dry_run=False, min_interval=0)
+    assert sleeps[:2] == [3.0, sp.RETRY_MAX_SECONDS]
+
+
+def test_429_gives_up_after_max_retries(candidates):
+    FakeSession.queue = [_rate_limited() for _ in range(10)]
+    report = sp.export_candidates(
+        candidates.iloc[[0]], "https://x", "t", dry_run=False, min_interval=0, max_retries=2
+    )
+    assert len(FakeSession.calls) == 3  # first try + 2 retries
+    assert list(report["status"]) == ["error", "skipped"]
+    assert "gave up after 2 retries" in report.loc[0, "message"]
+
+
+def test_other_errors_are_not_retried(candidates, sleeps):
+    FakeSession.fail_paths = ("/api/sources",)
+    sp.export_candidates(candidates.iloc[[0]], "https://x", "t", dry_run=False, min_interval=0)
+    assert len(FakeSession.calls) == 1
+    assert sleeps == []
+
+
+def test_requests_are_spaced_by_min_interval(candidates, sleeps):
+    sp.export_candidates(candidates, "https://x", "t", dry_run=False, min_interval=0.5)
+    n_requests = len(FakeSession.calls)
+    assert n_requests == 4  # source + annotation for two candidates
+    assert len(sleeps) == n_requests - 1  # none before the first request
+    assert all(0 < wait <= 0.5 for wait in sleeps)
+
+
+def test_no_pacing_when_disabled_or_dry_run(candidates, sleeps):
+    sp.export_candidates(candidates, "https://x", "t", dry_run=False, min_interval=0)
+    sp.export_candidates(candidates, "https://x", "t", dry_run=True)
+    assert sleeps == []
