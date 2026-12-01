@@ -329,6 +329,36 @@ candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(
 
 ---
 
+### 12b. `skyportal_export` - Export to SkyPortal
+
+Save the candidates returned by `run_pipeline` to a [SkyPortal](https://github.com/skyportal/skyportal) instance.
+
+#### `export_candidates(candidates, url, token, group_ids=None, event_id=None, taxonomy_id=None, class_map=None, detections=None, instrument_id=None, dry_run=True)`
+
+Each candidate becomes a source (`POST /api/sources`) with an annotation (`POST /api/sources/<id>/annotations`). Optionally it also posts classifications and photometry. **Nothing is sent unless `dry_run=False`.**
+
+**Returns:** a DataFrame with columns `oid, step, status, message`; `status` is `dry_run`, `ok`, `exists`, `error` or `skipped`.
+
+**Notes:**
+- `group_ids`, `instrument_id` and `taxonomy_id` differ between SkyPortal instances, so they are arguments.
+- The source redshift is that of the matched Milliquas AGN, not of the transient.
+- Annotations use one origin per GW event (`gw_agn_watcher_<event>`), because SkyPortal allows one annotation per source and origin.
+- Photometry is sent with `PUT`, so re-running is safe. Classifications are not de-duplicated by SkyPortal: post them once per source.
+
+**Example:**
+```python
+from gw_agn_watcher import main_pipeline
+from gw_agn_watcher.skyportal_export import export_candidates
+
+candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(skymap_url, "milliquas.csv")
+report = export_candidates(candidates, "https://skyportal.example.org", token,
+                           group_ids=[3], event_id="S230529ay")          # dry run
+report = export_candidates(candidates, "https://skyportal.example.org", token,
+                           group_ids=[3], event_id="S230529ay", dry_run=False)
+```
+
+---
+
 ### 13. `get_public_alerts` - LVK Alert Parsing
 
 Utilities for parsing LVK public alerts from GCN.

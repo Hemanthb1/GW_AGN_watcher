@@ -21,6 +21,7 @@ It enables systematic searches for **electromagnetic counterparts** to compact b
 - 🧠 **Apply ML-based filters** using ALeRCE classifiers, Pan-STARRS morphology, and Deep Real/Bogus scores
 - 📅 **Temporal and spatial filtering** relative to the GW trigger time and sky localization
 - 🎯 **Host-galaxy association** and ranking based on 2σ GW distance posteriors
+- 📤 **Export candidates to SkyPortal** (`gw_agn_watcher.skyportal_export`, dry run by default)
 - 🗺️ **Visualization tools** for probability maps, candidate locations, and sky coverage
 - 🔧 **Modular and extensible** — suitable for ToO planning, multi-messenger analyses, and survey follow-up
 
