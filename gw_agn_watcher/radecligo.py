@@ -29,8 +29,9 @@ def radecligo(url, credible_level=0.9, plot=False):
 
     Returns
     -------
-    skymap : QTable
-        Original GW skymap table truncated to the credible region.
+    skymap : numpy.ndarray
+        Structured array with fields ``UNIQ`` and ``PROB`` (cumulative
+        probability), truncated to the credible region.
     df : pandas.DataFrame
         DataFrame with RA, Dec, pixel index, and cumulative probability.
     ra_deg, dec_deg : ndarray

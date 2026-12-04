@@ -2,7 +2,7 @@
 
 [![PyPI version](https://badge.fury.io/py/gw-agn-watcher.svg)](https://pypi.org/project/gw-agn-watcher/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Build](https://github.com/yourusername/gw_agn_watcher/actions/workflows/publish.yml/badge.svg)]
+[![Tests](https://github.com/Hemanthb1/GW_AGN_watcher/actions/workflows/tests.yml/badge.svg)](https://github.com/Hemanthb1/GW_AGN_watcher/actions/workflows/tests.yml)
 [![Build Sphinx Docs](https://github.com/Hemanthb1/GW_AGN_watcher/actions/workflows/build_docs.yml/badge.svg)](https://github.com/Hemanthb1/GW_AGN_watcher/actions/workflows/build_docs.yml)
 
 ---
@@ -21,6 +21,7 @@ It enables systematic searches for **electromagnetic counterparts** to compact b
 - 🧠 **Apply ML-based filters** using ALeRCE classifiers, Pan-STARRS morphology, and Deep Real/Bogus scores
 - 📅 **Temporal and spatial filtering** relative to the GW trigger time and sky localization
 - 🎯 **Host-galaxy association** and ranking based on 2σ GW distance posteriors
+- 📤 **Export candidates to SkyPortal** (`gw_agn_watcher.skyportal_export`, dry run by default)
 - 🗺️ **Visualization tools** for probability maps, candidate locations, and sky coverage
 - 🔧 **Modular and extensible** — suitable for ToO planning, multi-messenger analyses, and survey follow-up
 

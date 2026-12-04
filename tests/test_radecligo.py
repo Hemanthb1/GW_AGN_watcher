@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+import astropy.units as u
 from astropy.table import QTable
 
 from gw_agn_watcher.radecligo import radecligo
@@ -43,7 +44,9 @@ def test_radecligo_basic(monkeypatch, tmp_path):
     skymap, df, ra, dec, mjd, event = radecligo(url, credible_level=0.9, plot=False)
 
     # --- Verify output types ---
-    assert isinstance(skymap, QTable)
+    # radecligo returns the credible-region table as a NumPy structured array
+    assert isinstance(skymap, np.ndarray)
+    assert set(skymap.dtype.names) == {"UNIQ", "PROB"}
     assert isinstance(df, pd.DataFrame)
     assert isinstance(ra, np.ndarray)
     assert isinstance(dec, np.ndarray)

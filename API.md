@@ -311,20 +311,51 @@ Execute the complete GW-AGN crossmatching pipeline.
 - `milliquas_csv` (str): Path to Milliquas catalog CSV
 - `sigma_cut` (str): Sigma cut for filtering (default: "2sigma")
 
-**Returns:**
-- `candidates` (DataFrame): Final candidate AGN list
-- `ra_deg` (float): Event RA in degrees
-- `dec_deg` (float): Event Dec in degrees
-- `url` (str): Skymap URL used
+**Returns:** a 5-tuple, identical on every exit path
+- `candidates` (DataFrame): Final candidate AGN list (empty if the search ended early)
+- `ra_deg`, `dec_deg` (ndarray): RA and Dec of the skymap pixels in degrees
+- `url` (str or None): ALeRCE viewer link for the candidates (`None` if the search ended early)
+- `mjd_obs` (float): Observation MJD from the skymap header
 
 **Example:**
 ```python
 from gw_agn_watcher import main_pipeline
 
-candidates, ra, dec, url = main_pipeline.run_pipeline(
+candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(
     skymap_url="https://example.com/skymap.fits",
     milliquas_csv="milliquas.csv"
 )
+```
+
+---
+
+### 12b. `skyportal_export` - Export to SkyPortal
+
+Save the candidates returned by `run_pipeline` to a [SkyPortal](https://github.com/skyportal/skyportal) instance.
+
+#### `export_candidates(candidates, url, token, group_ids=None, event_id=None, taxonomy_id=None, class_map=None, detections=None, instrument_id=None, dry_run=True, min_interval=0.25, max_retries=5)`
+
+Each candidate becomes a source (`POST /api/sources`) with an annotation (`POST /api/sources/<id>/annotations`). Optionally it also posts classifications and photometry. **Nothing is sent unless `dry_run=False`.**
+
+**Returns:** a DataFrame with columns `oid, step, status, message`; `status` is `dry_run`, `ok`, `exists`, `error` or `skipped`.
+
+**Notes:**
+- `group_ids`, `instrument_id` and `taxonomy_id` differ between SkyPortal instances, so they are arguments.
+- The source redshift is that of the matched Milliquas AGN, not of the transient.
+- Requests are spaced by `min_interval` seconds and retried on HTTP 429 (up to `max_retries` times, honoring `Retry-After`), because SkyPortal rate-limits clients (5 requests/second by default). Set `min_interval=0` to disable the spacing.
+- Annotations use one origin per GW event (`gw_agn_watcher_<event>`), because SkyPortal allows one annotation per source and origin.
+- Photometry is sent with `PUT`, so re-running is safe. Classifications are not de-duplicated by SkyPortal: post them once per source.
+
+**Example:**
+```python
+from gw_agn_watcher import main_pipeline
+from gw_agn_watcher.skyportal_export import export_candidates
+
+candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(skymap_url, "milliquas.csv")
+report = export_candidates(candidates, "https://skyportal.example.org", token,
+                           group_ids=[3], event_id="S230529ay")          # dry run
+report = export_candidates(candidates, "https://skyportal.example.org", token,
+                           group_ids=[3], event_id="S230529ay", dry_run=False)
 ```
 
 ---
@@ -363,14 +394,14 @@ Utilities for parsing LVK public alerts from GCN.
 from gw_agn_watcher import main_pipeline
 
 # Run the full pipeline
-candidates, ra, dec, url = main_pipeline.run_pipeline(
+candidates, ra, dec, url, mjd_obs = main_pipeline.run_pipeline(
     skymap_url="https://gracedb.ligo.org/superevents/S230529M/files/bayestar.fits",
     milliquas_csv="path/to/milliquas.csv",
     sigma_cut="2sigma"
 )
 
 print(f"Found {len(candidates)} candidate AGN counterparts")
-print(candidates[['oid', 'agn_name', 'redshift']].head())
+print(candidates[['oid', 'agn', 'z']].head())  # 'agn' and 'z' come from the Milliquas match
 ```
 
 ---

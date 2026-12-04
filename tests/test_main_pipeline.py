@@ -1,86 +1,118 @@
-import warnings
-warnings.filterwarnings("ignore")
-import os
-import pandas as pd
-import matplotlib.pyplot as plt
-import importlib
-
-from gw_agn_watcher import radecligo, findminclust, divide, mainquery, match_milliquas
-from gw_agn_watcher import redshift, classifiers, detections, extinction
-from gw_agn_watcher.db import get_alerce_connection
-import re
 import numpy as np
-from astropy.utils.data import download_file
-from ligo.skymap.io import fits
-from astropy.coordinates import Distance
-from ligo.skymap.distance import parameters_to_marginal_moments
-from astropy import units as u
-import astropy.cosmology.units as cu
-from astropy.cosmology import WMAP9
 import pandas as pd
-def test_run_pipeline(monkeypatch, tmp_path):
+import pytest
 
-    def mock_radecligo(url):
-        return (
-            "mock_skymap",
-            pd.DataFrame({
-                "meanra": [10, 20],
-                "meandec": [-5, 15],
-                "pixel_no": [1, 2],
-                "prob_contour": [0.6, 0.4]
-            }),
-            np.array([10, 20]),
-            np.array([-5, 15]),
-            60000.0,
-            "S000001"
-        )
+from gw_agn_watcher import (
+    classifiers,
+    detections,
+    divide,
+    extinction,
+    findminclust,
+    mainquery,
+    main_pipeline,
+    match_milliquas,
+    radecligo,
+    redshift,
+)
 
-    # Patch correctly (IMPORTANT)
-    monkeypatch.setattr(main_pipeline, "radecligo", mock_radecligo)
+MJD_OBS = 60000.0
+EVENT = "S000001"
+
+
+def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empty=False):
+    """Replace every external step of run_pipeline with a small fake.
+
+    The pipeline calls each step as ``module.function(...)``, so the fakes are
+    patched onto the step modules, not onto ``main_pipeline`` itself.
+    """
+    monkeypatch.chdir(tmp_path)  # the pipeline writes CSV files to the cwd
+
+    skymap1 = pd.DataFrame({"meanra": [10.0, 20.0], "meandec": [-5.0, 15.0]})
+    monkeypatch.setattr(
+        radecligo, "radecligo",
+        lambda url: ("skymap", skymap1, np.array([10.0]), np.array([-5.0]), MJD_OBS, EVENT),
+    )
+    monkeypatch.setattr(findminclust, "find_min_clusters", lambda df: 2)
+    monkeypatch.setattr(divide, "dividemap", lambda num, df: (pd.DataFrame({"meanra": [10.0]}), "kmeans"))
     monkeypatch.setattr(main_pipeline, "get_alerce_connection", lambda: "mock_conn")
 
-    monkeypatch.setattr(main_pipeline, "find_min_clusters", lambda df: 2)
-    monkeypatch.setattr(main_pipeline, "dividemap",
-                        lambda num, df: (pd.DataFrame({"meanra": [10, 20]}), "mock_kmeans"))
+    sources = pd.DataFrame() if alerce_empty else pd.DataFrame(
+        {"oid": ["a1", "a2"], "meanra": [10.0, 20.0], "meandec": [-5.0, 15.0]}
+    )
+    monkeypatch.setattr(mainquery, "query_alerce_clusters", lambda conn, df, mjd, ra, dec: sources)
 
-    monkeypatch.setattr(main_pipeline, "query_alerce_clusters",
-                        lambda conn, df_out, mjd, ra, dec:
-                        pd.DataFrame({"oid": ["a1", "a2"], "meanra": [10, 20]}))
-
-    monkeypatch.setattr(main_pipeline, "match_with_milliquas",
-                        lambda df, agn: df.assign(matched=True))
-
-    monkeypatch.setattr(main_pipeline, "compute_distance_redshift",
-                        lambda url: pd.DataFrame({"dist": [1]}))
-
-    monkeypatch.setattr(main_pipeline, "filter_agn_by_redshift",
-                        lambda nagn, res: pd.DataFrame({"final_2sigma": ["a1", "a2"]}))
-
-    monkeypatch.setattr(main_pipeline, "query_classifiers",
-                        lambda conn, df:
-                        pd.DataFrame({"oid": ["a1", "a2"], "cls": ["AGN", "SN"]}))
-
-    monkeypatch.setattr(main_pipeline, "query_detections",
-                        lambda df, conn:
-                        pd.DataFrame({"oid": ["a1", "a2"], "ndet": [5, 10]}))
-
-    monkeypatch.setattr(main_pipeline, "compute_lat_extinction",
-                        lambda df, apply_cuts=True:
-                        (pd.DataFrame({"gal_A_g": [0.1, 0.2]}), df))
-
-    # Dummy file
-    path = tmp_path / "milliquas.csv"
-    pd.DataFrame({"ra": [10], "dec": [-5]}).to_csv(path, index=False)
-
-    candidates, ra, dec, url = main_pipeline.run_pipeline(
-        "https://mock_url", str(path)
+    matched = sources.iloc[0:0] if milliquas_empty else sources
+    monkeypatch.setattr(
+        match_milliquas, "match_with_milliquas", lambda df, agn, event_name="unknown": matched
     )
 
-    # Strong assertions
-    assert len(candidates) == 2
-    assert set(candidates["oid"]) == {"a1", "a2"}
-    assert isinstance(ra, np.ndarray)
-    assert isinstance(dec, np.ndarray)
+    monkeypatch.setattr(redshift, "compute_distance_redshift", lambda url: "res")
+    monkeypatch.setattr(
+        redshift, "filter_agn_by_redshift",
+        lambda nagn, res: {
+            "final_1sigma": nagn.iloc[:1],
+            "final_2sigma": nagn,
+            "final_ksigma": nagn,
+        },
+    )
+    monkeypatch.setattr(
+        classifiers, "query_classifiers",
+        lambda conn, df: pd.DataFrame({"oid": ["a1", "a2"], "class_name": ["AGN", "SN"]}),
+    )
+    monkeypatch.setattr(
+        detections, "query_detections",
+        lambda df, conn: pd.DataFrame({"oid": ["a1", "a2"], "mjd": [60001.0, 60002.0]}),
+    )
+    # run_pipeline reloads `extinction`, which would undo the patch below
+    monkeypatch.setattr(main_pipeline.importlib, "reload", lambda module: module)
+    monkeypatch.setattr(
+        extinction, "compute_lat_extinction",
+        lambda df, apply_cuts=True: (pd.DataFrame({"gal_A_g": [0.1, 0.2]}), df),
+    )
 
-    assert url.startswith("https://alerce.online/?")
-    assert "oid=" in url
+    milliquas = tmp_path / "milliquas.csv"
+    pd.DataFrame({"ra": [10.0], "dec": [-5.0]}).to_csv(milliquas, index=False)
+    return str(milliquas)
+
+
+def test_run_pipeline_success_returns_five_values(monkeypatch, tmp_path):
+    milliquas = _patch_pipeline(monkeypatch, tmp_path)
+
+    result = main_pipeline.run_pipeline("https://mock_url", milliquas)
+
+    assert len(result) == 5
+    candidates, ra, dec, url, mjd_obs = result
+    assert sorted(candidates["oid"]) == ["a1", "a2"]
+    assert mjd_obs == MJD_OBS
+    assert "oid=a1" in url and "oid=a2" in url
+
+
+def test_run_pipeline_stops_early_when_alerce_has_no_sources(monkeypatch, tmp_path):
+    milliquas = _patch_pipeline(monkeypatch, tmp_path, alerce_empty=True)
+
+    result = main_pipeline.run_pipeline("https://mock_url", milliquas)
+
+    assert len(result) == 5  # same shape as the success path
+    candidates, _, _, url, mjd_obs = result
+    assert candidates.empty
+    assert url is None
+    assert mjd_obs == MJD_OBS
+
+
+def test_run_pipeline_stops_early_when_no_milliquas_match(monkeypatch, tmp_path):
+    milliquas = _patch_pipeline(monkeypatch, tmp_path, milliquas_empty=True)
+
+    result = main_pipeline.run_pipeline("https://mock_url", milliquas)
+
+    assert len(result) == 5
+    candidates, _, _, url, _ = result
+    assert candidates.empty
+    assert url is None
+
+
+def test_run_pipeline_invalid_sigma_cut_falls_back_to_2sigma(monkeypatch, tmp_path):
+    milliquas = _patch_pipeline(monkeypatch, tmp_path)
+
+    result = main_pipeline.run_pipeline("https://mock_url", milliquas, sigma_cut="bogus")
+
+    assert len(result[0]) == 2  # the 2sigma sample, not the 1sigma one

@@ -11,6 +11,18 @@ from .db import get_alerce_connection
 
 
 def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
+    """
+    Run the GW-AGN crossmatching pipeline for one LVK skymap.
+
+    Returns
+    -------
+    tuple
+        ``(candidates, ra_deg, dec_deg, viewer_url, mjd_obs)``. The same five
+        values are returned on every exit path; when the search ends early
+        (no sources, no AGN match, nothing passing a cut) ``candidates`` holds
+        whatever was left at that stage (possibly empty) and ``viewer_url`` is
+        ``None``.
+    """
     print("🚀 Starting GW–AGN crossmatching pipeline...")
     print(f"🔗 Skymap: {skymap_url}")
     print(f"📂 Milliquas catalog: {milliquas_csv}\n")
@@ -31,7 +43,7 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
 
     if new_df.empty:
         print("⚠️ No ALeRCE sources found near GW localization — stopping early.")
-        return pd.DataFrame(), ra_deg, dec_deg, None
+        return pd.DataFrame(), ra_deg, dec_deg, None, mjd_obs
 
     # --- Step 4: Match with Milliquas ---
     agn = pd.read_csv(milliquas_csv)
@@ -40,7 +52,7 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
 
     if nagn.empty:
         print("⚠️ No Milliquas matches found — stopping early.")
-        return nagn, ra_deg, dec_deg, None
+        return nagn, ra_deg, dec_deg, None, mjd_obs
 
     # --- Step 5: Redshift filtering ---
     res = redshift.compute_distance_redshift(skymap_url)
@@ -65,11 +77,11 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
         df_final = pd.DataFrame(res1[sigma_key])
     else:
         print(f"⚠️ Redshift filtering returned no '{sigma_key}' data.")
-        return pd.DataFrame(), ra_deg, dec_deg, None
+        return pd.DataFrame(), ra_deg, dec_deg, None, mjd_obs
 
     if df_final.empty:
         print(f"⚠️ No AGNs passed the {sigma_cut} redshift cut — stopping early.")
-        return df_final, ra_deg, dec_deg, None
+        return df_final, ra_deg, dec_deg, None, mjd_obs
 
     df_final.to_csv(f"redshift_{sigma_cut}.csv", index=False)
     print(f"✅ Redshift filtering complete: {len(df_final)} objects remain within {sigma_cut} distance.\n")
@@ -91,7 +103,7 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
 
     if final1.empty:
         print("⚠️ No valid objects for extinction step — stopping early.")
-        return final1, ra_deg, dec_deg, None
+        return final1, ra_deg, dec_deg, None, mjd_obs
 
     importlib.reload(extinction)
     dust, candidates = extinction.compute_lat_extinction(final1, apply_cuts=True)
@@ -100,7 +112,7 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
 
     if candidates.empty:
         print("⚠️ No candidates remain after extinction filtering. Returning empty set.")
-        return candidates, ra_deg, dec_deg, None
+        return candidates, ra_deg, dec_deg, None, mjd_obs
 
     candidates = candidates.rename(columns={"oid_x": "oid"})
     final_cand = pd.merge(candidates, nagn, on='oid', suffixes=('', '_drop'))
