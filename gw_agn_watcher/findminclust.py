@@ -73,14 +73,20 @@ def check_clusters(df, n_clusters, max_vertices=100, max_diameter=25, random_sta
         except Exception:
             continue
 
-        if alpha_shape.geom_type != "Polygon":
-            continue
+        # mainquery queries every polygon part, so every part must meet the
+        # Q3C limits (previously non-Polygon shapes were skipped unchecked).
+        if alpha_shape.geom_type == "Polygon":
+            parts = [alpha_shape]
+        elif hasattr(alpha_shape, "geoms"):
+            parts = [g for g in alpha_shape.geoms if g.geom_type == "Polygon"]
+        else:
+            parts = []
 
-        verts = len(alpha_shape.exterior.coords)
-        size = polygon_diameter(alpha_shape)
-
-        if verts >= max_vertices or size >= max_diameter:
-            return False
+        for part in parts:
+            verts = len(part.exterior.coords)
+            size = polygon_diameter(part)
+            if verts >= max_vertices or size >= max_diameter:
+                return False
     return True
 
 

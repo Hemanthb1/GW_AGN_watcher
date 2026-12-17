@@ -10,7 +10,7 @@ from . import redshift, classifiers, detections, extinction
 from .db import get_alerce_connection
 
 
-def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
+def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma", dist_kind="luminosity"):
     """
     Run the GW-AGN crossmatching pipeline for one LVK skymap.
 
@@ -39,6 +39,7 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
     # --- Step 3: Query ALeRCE clusters ---
     conn = get_alerce_connection()
     new_df = mainquery.query_alerce_clusters(conn, df_out, mjd_obs, ra_deg, dec_deg)
+    conn.close()
     print(f"✅ Queried ALeRCE: {len(new_df)} sources retrieved from cluster regions.\n")
 
     if new_df.empty:
@@ -55,9 +56,8 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
         return nagn, ra_deg, dec_deg, None, mjd_obs
 
     # --- Step 5: Redshift filtering ---
-    res = redshift.compute_distance_redshift(skymap_url)
+    res = redshift.compute_distance_redshift(skymap_url, dist_kind=dist_kind)
     res1 = redshift.filter_agn_by_redshift(nagn, res)
-    res1["final_2sigma"].to_csv("redshift.csv", index=False)
   
     valid_keys = {
         "1sigma": "final_1sigma",
@@ -87,7 +87,7 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
     print(f"✅ Redshift filtering complete: {len(df_final)} objects remain within {sigma_cut} distance.\n")
     # --- Step 6: Query classifiers and detections ---
     conn = get_alerce_connection()
-    cand = classifiers.query_classifiers(conn, res1["final_2sigma"])
+    cand = classifiers.query_classifiers(conn, df_final)
     print(f"✅ Classifiers queried: {len(cand)} objects classified (stamp/lc).\n")
 
     cand.to_csv("classifiers.csv", index=False)

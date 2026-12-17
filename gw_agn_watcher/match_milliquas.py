@@ -10,7 +10,7 @@ from astropy.coordinates import SkyCoord
 import astropy.units as u
 
 
-def match_with_milliquas(cr, df1, event_name="unknown", output_csv=None):
+def match_with_milliquas(cr, df1, event_name="unknown", output_csv=None, radius_arcsec=2.88):
     """
     Crossmatch candidate sources with the Milliquas catalog.
 
@@ -47,15 +47,17 @@ def match_with_milliquas(cr, df1, event_name="unknown", output_csv=None):
     idx, d2d, d3d = candidates.match_to_catalog_sky(milliquas)
 
     # === Extract AGN and redshift info ===
-    milliquas_name_col = df1.columns[2]  # or replace with 'Name' if known
-    milliquas_z_col = df1.columns[4]     # or replace with 'z' if known
+    # Prefer named columns; fall back to the historical positional layout.
+    cols = {c.lower(): c for c in df1.columns}
+    milliquas_name_col = cols.get('name', df1.columns[2])
+    milliquas_z_col = cols.get('z', cols.get('redshift', df1.columns[4]))
 
     cr['agn'] = [df1.iloc[i][milliquas_name_col] for i in idx]
     cr['z'] = [df1.iloc[i][milliquas_z_col] for i in idx]
     cr['agnsep'] = d2d.degree
 
     # === Filter by close match (<= 0.0008 deg ≈ 2.88 arcsec) ===
-    nagn = cr[cr['agnsep'] <= 0.0008]
+    nagn = cr[cr['agnsep'] <= radius_arcsec / 3600.0]
 
     if output_csv is None:
         output_csv = f"{event_name}_matched_milliquas.csv"
