@@ -56,7 +56,7 @@ def radecligo(url, credible_level=0.9, plot=False):
     pixel_area = ah.nside_to_pixel_area(ah.level_to_nside(level))
     prob = pixel_area * skymap['PROBDENSITY']
     cumprob = np.cumsum(prob)
-    i = cumprob.searchsorted(0.9)
+    i = cumprob.searchsorted(credible_level)
     skymap['PROB']=cumprob
     skymap = skymap[:i]
 

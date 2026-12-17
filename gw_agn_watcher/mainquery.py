@@ -36,24 +36,35 @@ def query_alerce_clusters(conn,skymap_df, time,ra,dec, ndays=200, alpha=0.01):
 
         dd = combined_array3.reshape(int(combined_array3.shape[0]/2),2)
         points_2d = [(x, y) for x, y in zip(dd[:, 0], dd[:, 1])]
-        alpha_shape = alphashape.alphashape(points_2d,0.01)
-        
+        if len(points_2d) < 3:
+            print(f"⚠️ Cluster {i} has {len(points_2d)} pixel(s); not queried.")
+            continue
+        alpha_shape = alphashape.alphashape(points_2d, alpha)
+
+        # A cluster can come back as a MultiPolygon / GeometryCollection;
+        # query every polygon part instead of silently skipping the cluster.
         if alpha_shape.geom_type == 'Polygon':
-        # Process the single Polygon
+            parts = [alpha_shape]
+        elif hasattr(alpha_shape, 'geoms'):
+            parts = [g for g in alpha_shape.geoms if g.geom_type == 'Polygon']
+        else:
+            parts = []
+        if not parts:
+            print(f"⚠️ Cluster {i}: alpha shape is {alpha_shape.geom_type}; not queried.")
+            continue
+
+        mjd_first = int(time)
+        mjd_last = int(time) + ndays
+
+        for part in parts:
             print("querying cluster:", i)
-            x = np.array(alpha_shape.exterior.coords.xy[0])
-            y = np.array(alpha_shape.exterior.coords.xy[1])
+            x = np.array(part.exterior.coords.xy[0])
+            y = np.array(part.exterior.coords.xy[1])
             ax.plot(x, y,linewidth=1,transform=ax.get_transform('world'),color='green')
             result = []
             for l in range(len(x)):
                 result.append(x[l])
                 result.append(y[l])
-
-            ndays = 200
-            #mjd_last = Time(datetime.utcnow(), scale='utc').mjd - ndays
-            mjd_last = int(time) + ndays
-            mjd_first= int(time)
-
 
             query = f"""
             SELECT
@@ -77,7 +88,7 @@ def query_alerce_clusters(conn,skymap_df, time,ra,dec, ndays=200, alpha=0.01):
 
         #ax.scatter(ra,dec,s=10,transform=ax.get_transform('world'))
 
-    conn.close()
+    # The caller owns the connection and closes it.
     plt.show()
     plt.close()
     return new_df

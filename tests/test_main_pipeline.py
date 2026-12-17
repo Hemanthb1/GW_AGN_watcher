@@ -19,6 +19,12 @@ MJD_OBS = 60000.0
 EVENT = "S000001"
 
 
+class MockConn:
+    """Stand-in DB connection; the pipeline closes it after use."""
+    def close(self):
+        pass
+
+
 def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empty=False):
     """Replace every external step of run_pipeline with a small fake.
 
@@ -34,7 +40,7 @@ def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empt
     )
     monkeypatch.setattr(findminclust, "find_min_clusters", lambda df: 2)
     monkeypatch.setattr(divide, "dividemap", lambda num, df: (pd.DataFrame({"meanra": [10.0]}), "kmeans"))
-    monkeypatch.setattr(main_pipeline, "get_alerce_connection", lambda: "mock_conn")
+    monkeypatch.setattr(main_pipeline, "get_alerce_connection", lambda: MockConn())
 
     sources = pd.DataFrame() if alerce_empty else pd.DataFrame(
         {"oid": ["a1", "a2"], "meanra": [10.0, 20.0], "meandec": [-5.0, 15.0]}
@@ -46,7 +52,7 @@ def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empt
         match_milliquas, "match_with_milliquas", lambda df, agn, event_name="unknown": matched
     )
 
-    monkeypatch.setattr(redshift, "compute_distance_redshift", lambda url: "res")
+    monkeypatch.setattr(redshift, "compute_distance_redshift", lambda url, dist_kind="luminosity": "res")
     monkeypatch.setattr(
         redshift, "filter_agn_by_redshift",
         lambda nagn, res: {

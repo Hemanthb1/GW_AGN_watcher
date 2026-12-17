@@ -10,7 +10,7 @@ from astropy.cosmology import WMAP9
 import pandas as pd
 
 
-def compute_distance_redshift(url):
+def compute_distance_redshift(url, dist_kind="luminosity"):
     """
     Compute the distance and redshift bounds from a GW skymap URL.
 
@@ -18,6 +18,10 @@ def compute_distance_redshift(url):
     ----------
     url : str
         URL to the GW skymap FITS file.
+    dist_kind : {"luminosity", "comoving"}
+        How the GW distance is converted to redshift. The GW distance is a
+        luminosity distance, so "luminosity" is correct. "comoving" reproduces
+        versions <= 1.2.0 (used for the O4a/O4b paper).
 
     Returns
     -------
@@ -78,37 +82,37 @@ def compute_distance_redshift(url):
         print(f"⚠️ {event_name}: distance_lower below {DIST_FLOOR}, setting z_min=0.0")
         z_min = 0.0
     else:
-        z_min = distance_lower.to(cu.redshift, cu.redshift_distance(WMAP9, kind='comoving')).value
+        z_min = distance_lower.to(cu.redshift, cu.redshift_distance(WMAP9, kind=dist_kind)).value
     
     if distance_upper < DIST_FLOOR:
         print(f"⚠️ {event_name}: distance_upper below {DIST_FLOOR}, setting z_max=0.0")
         z_max = 0.0
     else:
-        z_max = distance_upper.to(cu.redshift, cu.redshift_distance(WMAP9, kind='comoving')).value
+        z_max = distance_upper.to(cu.redshift, cu.redshift_distance(WMAP9, kind=dist_kind)).value
     
     if distance_lower1 < DIST_FLOOR:
         print(f"⚠️ {event_name}: distance_lower1 below {DIST_FLOOR}, setting z_min1=0.0")
         z_min1 = 0.0
     else:
-        z_min1 = distance_lower1.to(cu.redshift, cu.redshift_distance(WMAP9, kind='comoving')).value
+        z_min1 = distance_lower1.to(cu.redshift, cu.redshift_distance(WMAP9, kind=dist_kind)).value
     
     if distance_upper1 < DIST_FLOOR:
         print(f"⚠️ {event_name}: distance_upper1 below {DIST_FLOOR}, setting z_max1=0.0")
         z_max1 = 0.0
     else:
-        z_max1 = distance_upper1.to(cu.redshift, cu.redshift_distance(WMAP9, kind='comoving', zmax=ZMAX1)).value
+        z_max1 = distance_upper1.to(cu.redshift, cu.redshift_distance(WMAP9, kind=dist_kind, zmax=ZMAX1)).value
     
     if distance_lower2 < DIST_FLOOR:
         print(f"⚠️ {event_name}: distance_lower2 below {DIST_FLOOR}, setting z_min2=0.0")
         z_min2 = 0.0
     else:
-        z_min2 = distance_lower2.to(cu.redshift, cu.redshift_distance(WMAP9, kind='comoving', zmin=ZMIN_FLOOR)).value
+        z_min2 = distance_lower2.to(cu.redshift, cu.redshift_distance(WMAP9, kind=dist_kind, zmin=ZMIN_FLOOR)).value
     
     if distance_upper2 < DIST_FLOOR:
         print(f"⚠️ {event_name}: distance_upper2 below {DIST_FLOOR}, setting z_max2=0.0")
         z_max2 = 0.0
     else:
-        z_max2 = distance_upper2.to(cu.redshift, cu.redshift_distance(WMAP9, kind='comoving', zmax=ZMAX2)).value
+        z_max2 = distance_upper2.to(cu.redshift, cu.redshift_distance(WMAP9, kind=dist_kind, zmax=ZMAX2)).value
     
     
     # --- Compile results ---
