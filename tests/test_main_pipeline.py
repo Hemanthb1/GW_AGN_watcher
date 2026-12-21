@@ -19,7 +19,8 @@ MJD_OBS = 60000.0
 EVENT = "S000001"
 
 
-def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empty=False):
+def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empty=False,
+                    tap_up=True):
     """Replace every external step of run_pipeline with a small fake.
 
     The pipeline calls each step as ``module.function(...)``, so the fakes are
@@ -34,12 +35,13 @@ def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empt
     )
     monkeypatch.setattr(findminclust, "find_min_clusters", lambda df: 2)
     monkeypatch.setattr(divide, "dividemap", lambda num, df: (pd.DataFrame({"meanra": [10.0]}), "kmeans"))
-    monkeypatch.setattr(main_pipeline, "get_alerce_connection", lambda: "mock_conn")
+    # no network in tests: pretend the ALeRCE TAP service is up
+    monkeypatch.setattr(main_pipeline, "check_alerce_tap", lambda: tap_up)
 
     sources = pd.DataFrame() if alerce_empty else pd.DataFrame(
         {"oid": ["a1", "a2"], "meanra": [10.0, 20.0], "meandec": [-5.0, 15.0]}
     )
-    monkeypatch.setattr(mainquery, "query_alerce_clusters", lambda conn, df, mjd, ra, dec: sources)
+    monkeypatch.setattr(mainquery, "query_alerce_clusters", lambda df, mjd, ra, dec: sources)
 
     matched = sources.iloc[0:0] if milliquas_empty else sources
     monkeypatch.setattr(
@@ -57,11 +59,11 @@ def _patch_pipeline(monkeypatch, tmp_path, *, alerce_empty=False, milliquas_empt
     )
     monkeypatch.setattr(
         classifiers, "query_classifiers",
-        lambda conn, df: pd.DataFrame({"oid": ["a1", "a2"], "class_name": ["AGN", "SN"]}),
+        lambda df: pd.DataFrame({"oid": ["a1", "a2"], "class_name": ["AGN", "SN"]}),
     )
     monkeypatch.setattr(
         detections, "query_detections",
-        lambda df, conn: pd.DataFrame({"oid": ["a1", "a2"], "mjd": [60001.0, 60002.0]}),
+        lambda df: pd.DataFrame({"oid": ["a1", "a2"], "mjd": [60001.0, 60002.0]}),
     )
     # run_pipeline reloads `extinction`, which would undo the patch below
     monkeypatch.setattr(main_pipeline.importlib, "reload", lambda module: module)
@@ -116,3 +118,19 @@ def test_run_pipeline_invalid_sigma_cut_falls_back_to_2sigma(monkeypatch, tmp_pa
     result = main_pipeline.run_pipeline("https://mock_url", milliquas, sigma_cut="bogus")
 
     assert len(result[0]) == 2  # the 2sigma sample, not the 1sigma one
+
+def test_run_pipeline_stops_early_when_tap_is_down(monkeypatch, tmp_path):
+    milliquas = _patch_pipeline(monkeypatch, tmp_path, tap_up=False)
+
+    def _should_not_be_called(*args, **kwargs):
+        raise AssertionError("query_alerce_clusters called while TAP is down")
+
+    monkeypatch.setattr(mainquery, "query_alerce_clusters", _should_not_be_called)
+
+    result = main_pipeline.run_pipeline("https://mock_url", milliquas)
+
+    assert len(result) == 5
+    candidates, _, _, url, mjd_obs = result
+    assert candidates.empty
+    assert url is None
+    assert mjd_obs == MJD_OBS
