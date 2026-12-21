@@ -7,7 +7,7 @@ import importlib
 
 from . import radecligo, findminclust, divide, mainquery, match_milliquas
 from . import redshift, classifiers, detections, extinction
-from .db import get_alerce_connection
+from .db import check_alerce_tap
 
 
 def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
@@ -36,9 +36,11 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
     df_out, kmeans = divide.dividemap(num, skymap1)
     print(f"✅ Divided into {len(df_out)} clusters (k={num}).\n")
 
-    # --- Step 3: Query ALeRCE clusters ---
-    conn = get_alerce_connection()
-    new_df = mainquery.query_alerce_clusters(conn, df_out, mjd_obs, ra_deg, dec_deg)
+    # --- Step 3: Query ALeRCE clusters (TAP) ---
+    if not check_alerce_tap():
+        print("⚠️ ALeRCE TAP service is not responding — stopping early.")
+        return pd.DataFrame(), ra_deg, dec_deg, None, mjd_obs
+    new_df = mainquery.query_alerce_clusters(df_out, mjd_obs, ra_deg, dec_deg)
     print(f"✅ Queried ALeRCE: {len(new_df)} sources retrieved from cluster regions.\n")
 
     if new_df.empty:
@@ -86,13 +88,12 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
     df_final.to_csv(f"redshift_{sigma_cut}.csv", index=False)
     print(f"✅ Redshift filtering complete: {len(df_final)} objects remain within {sigma_cut} distance.\n")
     # --- Step 6: Query classifiers and detections ---
-    conn = get_alerce_connection()
-    cand = classifiers.query_classifiers(conn, res1["final_2sigma"])
+    cand = classifiers.query_classifiers(res1["final_2sigma"])
     print(f"✅ Classifiers queried: {len(cand)} objects classified (stamp/lc).\n")
 
     cand.to_csv("classifiers.csv", index=False)
 
-    det = detections.query_detections(cand, conn)
+    det = detections.query_detections(cand)
     print(f"✅ Detections queried: {len(det)} rows retrieved from database.\n")
 
     # --- Step 7: Merge and compute extinction ---
