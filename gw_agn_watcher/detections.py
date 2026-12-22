@@ -44,8 +44,7 @@ def query_detections(stamplc, batch_size=2000):
               AND (ps1.sgscore1 < 0.5 OR ps1.distpsnr1 > 1)
               AND det.drb > 0.5
         """
-        frames.append(tap_query(query, use_async=True))
-
+        frames.append(tap_query(query))
     detections = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
     if detections.empty:
