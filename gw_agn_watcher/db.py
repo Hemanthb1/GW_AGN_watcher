@@ -17,8 +17,11 @@ import logging
 import os
 import time
 
+from urllib.parse import urlsplit, urlunsplit
+
 import pandas as pd
 import pyvo
+import requests
 from pyvo.dal import DALServiceError
 
 log = logging.getLogger(__name__)
@@ -29,11 +32,40 @@ _RETRYABLE = ("502", "503", "504", "timed out", "Timeout", "Connection")
 _service = None
 
 
+class _ForceHTTPSSession(requests.Session):
+    """requests Session that keeps every request to the TAP host on HTTPS.
+
+    ALeRCE's TAP server answers async job creation with a redirect to
+    http://tap.alerce.online/... (port 80), which is not reachable, so async
+    queries time out. This session rewrites such URLs, and the job URLs pyvo
+    polls afterwards, back to https.
+    """
+
+    def __init__(self, host):
+        super().__init__()
+        self._host = host
+
+    def _https(self, url):
+        parts = urlsplit(url)
+        if parts.scheme == "http" and parts.hostname == self._host:
+            netloc = parts.netloc[:-3] if parts.netloc.endswith(":80") else parts.netloc
+            return urlunsplit(("https", netloc, parts.path, parts.query, parts.fragment))
+        return url
+
+    def request(self, method, url, *args, **kwargs):
+        return super().request(method, self._https(url), *args, **kwargs)
+
+    def get_redirect_target(self, resp):
+        target = super().get_redirect_target(resp)
+        return self._https(target) if target else target
+
+
 def get_alerce_tap(url=ALERCE_TAP_URL):
     """Return a (cached) pyvo TAPService for ALeRCE."""
     global _service
     if _service is None or _service.baseurl != url:
-        _service = pyvo.dal.TAPService(url)
+        host = urlsplit(url).hostname
+        _service = pyvo.dal.TAPService(url, session=_ForceHTTPSSession(host))
     return _service
 
 
@@ -55,7 +87,7 @@ def tap_query(adql, maxrec=None, use_async=False, tries=5, wait=20, service=None
                 log.warning("TAP result truncated at %d rows (server MAXREC); "
                             "split the query or raise maxrec.", len(res))
             return res.to_table().to_pandas()
-        except DALServiceError as e:
+        except (DALServiceError, requests.exceptions.RequestException) as e:
             msg = str(e)
             if attempt < tries and any(code in msg for code in _RETRYABLE):
                 log.warning("ALeRCE TAP unavailable (%s); retry %d/%d in %ds",
