@@ -134,3 +134,33 @@ def test_run_pipeline_stops_early_when_tap_is_down(monkeypatch, tmp_path):
     assert candidates.empty
     assert url is None
     assert mjd_obs == MJD_OBS
+
+
+def test_run_pipeline_adds_chirp_mass_columns(monkeypatch, tmp_path):
+    milliquas = _patch_pipeline(monkeypatch, tmp_path)
+    seen = {}
+
+    def fake_estimate(url, model):
+        seen["url"], seen["model"] = url, model
+        return {"mchirp_median": 30.0, "mchirp_p16": 25.0, "mchirp_p84": 36.0}
+
+    monkeypatch.setattr(main_pipeline.mass_estimation, "estimate_chirp_mass", fake_estimate)
+    candidates, *_ = main_pipeline.run_pipeline(
+        "https://mock_url", milliquas, mass_model="m.dat",
+        mass_skymap_url="https://mock/bayestar.multiorder.fits")
+
+    assert seen == {"url": "https://mock/bayestar.multiorder.fits", "model": "m.dat"}
+    assert (candidates["mchirp_median"] == 30.0).all()
+    assert {"mchirp_p16", "mchirp_p84"} <= set(candidates.columns)
+
+
+def test_run_pipeline_mass_failure_does_not_stop_search(monkeypatch, tmp_path):
+    milliquas = _patch_pipeline(monkeypatch, tmp_path)
+
+    def broken(url, model):
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(main_pipeline.mass_estimation, "estimate_chirp_mass", broken)
+    candidates, *_ = main_pipeline.run_pipeline("https://mock_url", milliquas, mass_model="m.dat")
+    assert sorted(candidates["oid"]) == ["a1", "a2"]
+    assert "mchirp_median" not in candidates.columns

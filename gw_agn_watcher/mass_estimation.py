@@ -1,219 +1,357 @@
-import pickle
+"""
+Chirp-mass estimation from a public LVK skymap.
+
+Written by Isaac McMahon, 2026-02-22. Based on the ordinal-classification
+photo-z method of https://doi.org/10.1093/mnras/stv1567.
+Integrated into gw_agn_watcher with fixes for label alignment, feature
+consistency between training and prediction, and model metadata.
+
+The model maps the low-resolution skymap (the ``data_npix`` most probable
+pixels: RA, Dec, probability, DISTMU, DISTSIGMA) to a discrete probability
+distribution over chirp-mass bins. Labels come from the injected masses
+(``lalapps_inspinj`` applies no redshift), i.e. the chirp mass the detector
+sees (detector frame).
+
+Workflow
+--------
+1. ``run_simulation(...)`` once or several times (needs lalsuite and ligo.skymap
+   command-line tools; slow).
+2. ``est = MassEstimator(); est.load_simulation_data([...]); est.train("model")``
+3. In the pipeline: ``estimate_chirp_mass(skymap_url, "model.dat")``.
+"""
 import os
+import pickle
+import shutil
+import subprocess
+import tempfile
+from glob import glob
+
 import numpy as np
 import pandas as pd
-import healpy as hp
-from glob import glob
-from tqdm import tqdm
-from gwpy.table import Table
-from sklearn.ensemble import RandomForestClassifier
 
-"""
-Written by Isaac McMahon, 2026-02-22
-Based on the Ordinal Classification photo-z method from https://doi.org/10.1093/mnras/stv1567
-"""
+MODEL_FORMAT_VERSION = 2
 
-def run_simulation(n_events, outdir='simulation_output', min_mass=1.2, max_mass=75.0, max_distance=6000.0, snr_threshold=8.0, downsample_nside=8):
+
+def _run(cmd):
+    """Run a shell command and stop on failure (instead of continuing silently)."""
+    print("$", cmd if isinstance(cmd, str) else " ".join(cmd))
+    subprocess.run(cmd, shell=isinstance(cmd, str), check=True)
+
+
+def _ligolw_sqlite():
+    """Name of the ligolw_sqlite tool (renamed igwn_ligolw_sqlite in igwn-ligolw)."""
+    for name in ("igwn_ligolw_sqlite", "ligolw_sqlite"):
+        if shutil.which(name):
+            return name
+    raise RuntimeError("Neither igwn_ligolw_sqlite nor ligolw_sqlite is installed.")
+
+
+def _downsample_dir(outdir, downsample_nside):
+    return os.path.join(outdir, f"downsamples_nside{downsample_nside}")
+
+
+def chirp_mass(m1, m2):
+    m1, m2 = np.asarray(m1, float), np.asarray(m2, float)
+    return (m1 * m2) ** 0.6 * (m1 + m2) ** -0.2
+
+
+def run_simulation(n_events, outdir='simulation_output', min_mass=1.2, max_mass=75.0,
+                   max_distance=6000.0, snr_threshold=8.0, downsample_nside=8,
+                   gps_start=1000000000, jobs=1):
     """
-    Run a set of BAYESTAR simulations to use as training data. More parameters in the injection script can be changed,
-    but are not implemented here. More information at https://lscsoft.docs.ligo.org/ligo.skymap/quickstart/bayestar-injections.html
+    Run a set of BAYESTAR simulations to use as training data.
+    See https://lscsoft.docs.ligo.org/ligo.skymap/quickstart/bayestar-injections.html
 
     Parameters
     ----------
     n_events : int
-        Number of CBCs to simulate
+        Number of CBCs to inject (only those above the SNR threshold are kept).
     outdir : str
-        Name of the output directory to create
-    min_mass : float, optional
-        Minimum CBC component mass
-    max_mass : float, optional
-        Maximum CBC component mass
+        Output directory to create (must not exist).
+    min_mass, max_mass : float, optional
+        Component mass range (solar masses).
     max_distance : float, optional
-        Maximum CBC luminosity distance in Mpc
+        Maximum luminosity distance in Mpc.
     snr_threshold : float, optional
-        Network SNR threshold for IFO detection
+        Network SNR threshold for detection.
     downsample_nside : int, optional
-        Skymap resolution for the mass estimation model
+        Skymap resolution for the mass model.
+    gps_start : int, optional
+        Start time; use different values for different runs so IDs and times differ.
+    jobs : int, optional
+        Parallel jobs for bayestar-realize-coincs / bayestar-localize-coincs.
     """
-    gps_start = 1000000000
-    try:
-        os.mkdir(outdir)
-    except OSError as e:
-        print(f'Output directory already exists', e)
-        return
-    os.system(f'''lalapps_inspinj --output {outdir}/inj.xml --f-lower 25 --waveform TaylorF2threePointFivePN \
-        --t-distr uniform --time-step 1 --gps-start-time {gps_start} --gps-end-time {int(gps_start+n_events)} \
-    	--m-distr log --min-mass1 {min_mass} --max-mass1 {max_mass} --min-mass2 {min_mass} --max-mass2 {max_mass} \
-    	--d-distr volume --min-distance 1 --max-distance {int(max_distance)}e3 \
-    	--l-distr random --i-distr uniform --enable-spin --min-spin1 0.0 --max-spin1 1.0 --min-spin2 0.0 --max-spin2 1.0 --aligned --disable-milkyway''')
-    os.system(f'bayestar-sample-model-psd -o {outdir}/psd.xml --H1=aLIGO175MpcT1800545 --L1=aLIGO175MpcT1800545 --V1=aLIGOAdVO4T1800545')
-    os.system(f'''bayestar-realize-coincs -o {outdir}/coinc.xml {outdir}/inj.xml --reference-psd {outdir}/psd.xml --detector H1 L1 V1 \
-    	--measurement-error gaussian-noise --snr-threshold 2.0 --net-snr-threshold {snr_threshold} --min-triggers 2''')
-    os.system(f'bayestar-localize-coincs -o {outdir}/ {outdir}/coinc.xml')
-    os.system(f'ligolw_sqlite --preserve-ids --replace --database {outdir}/coinc.sqlite {outdir}/coinc.xml')
-    os.system(f'ligo-skymap-stats -o {outdir}/bayestar.tsv --database {outdir}/coinc.sqlite {outdir}/*.fits --contour 50 90 --area 10 100')
+    if os.path.exists(outdir):
+        raise FileExistsError(f"Output directory already exists: {outdir}")
+    os.mkdir(outdir)
+    j = f"-j {jobs}" if jobs > 1 else ""
 
-    ds_dir = f'{outdir}/downsamples_nside{downsample_nside}'
+    _run(f'''lalapps_inspinj --output {outdir}/inj.xml --f-lower 25 --waveform TaylorF2threePointFivePN \
+        --t-distr uniform --time-step 1 --gps-start-time {gps_start} --gps-end-time {int(gps_start + n_events)} \
+        --m-distr log --min-mass1 {min_mass} --max-mass1 {max_mass} --min-mass2 {min_mass} --max-mass2 {max_mass} \
+        --d-distr volume --min-distance 1 --max-distance {int(max_distance)}e3 \
+        --l-distr random --i-distr uniform --enable-spin --min-spin1 0.0 --max-spin1 1.0 \
+        --min-spin2 0.0 --max-spin2 1.0 --aligned --disable-milkyway''')
+    _run(f'bayestar-sample-model-psd -o {outdir}/psd.xml --H1=aLIGO175MpcT1800545 '
+         f'--L1=aLIGO175MpcT1800545 --V1=aLIGOAdVO4T1800545')
+    _run(f'''bayestar-realize-coincs {j} -o {outdir}/coinc.xml {outdir}/inj.xml \
+        --reference-psd {outdir}/psd.xml --detector H1 L1 V1 \
+        --measurement-error gaussian-noise --snr-threshold 2.0 \
+        --net-snr-threshold {snr_threshold} --min-triggers 2''')
+    _run(f'bayestar-localize-coincs {j} -o {outdir}/ {outdir}/coinc.xml')
+    _run(f'{_ligolw_sqlite()} --preserve-ids --replace --database {outdir}/coinc.sqlite {outdir}/coinc.xml')
+    _run(f'ligo-skymap-stats -o {outdir}/bayestar.tsv --database {outdir}/coinc.sqlite '
+         f'{outdir}/*.fits --contour 50 90 --area 10 100')
+
+    ds_dir = _downsample_dir(outdir, downsample_nside)
     os.mkdir(ds_dir)
-    for fitsfile in tqdm(glob(outdir+'/*.fits')):
-        id = fitsfile.split('/')[-1].split('.')[0]
-        os.system(f'ligo-skymap-flatten --nside {downsample_nside} {fitsfile} {ds_dir}/{id}_downsample_nside{downsample_nside}.fits.gz')
+    for fitsfile in sorted(glob(os.path.join(outdir, '*.fits'))):
+        coinc_id = os.path.basename(fitsfile).split('.')[0]
+        _run(['ligo-skymap-flatten', '--nside', str(downsample_nside), fitsfile,
+              os.path.join(ds_dir, f'{coinc_id}_downsample_nside{downsample_nside}.fits.gz')])
         os.remove(fitsfile)
-    print('Simulation Complete')
-    return
+    print('Simulation complete:', outdir)
 
-class MassEstimator():
+
+def _read_flat_map(path):
+    import healpy as hp
+    prob, _distnorm, distmu, distsig = hp.read_map(path, (0, 1, 2, 3))
+    return prob, distmu, distsig
+
+
+class MassEstimator:
     """
-    Class to handle the mass classifier
+    Chirp-mass classifier.
 
     Parameters
     ----------
     data_npix : int, optional
-        Number of pixels to use in the input vector of the classifier training
+        Number of most-probable pixels used as input features.
     downsample_nside : int, optional
-        Skymap resolution for the mass estimation model
+        Skymap resolution of the model (input maps must be flattened to it).
     """
+
     def __init__(self, data_npix=20, downsample_nside=8):
         self.data_npix = data_npix
         self.downsample_nside = downsample_nside
+        self.clf = None
 
-    def load_simulation_data(self, sim_dirs, det_data_file=None, inj_data_file=None, snr_threshold=8, overwrite=True):
+    # ------------------------------------------------------------------ features
+    def features(self, prob, distmu, distsig):
         """
-        Load simulation data from directories made by run_simulation as training data
-    
+        Feature vector used for BOTH training and prediction:
+        RA, Dec, prob, DISTMU, DISTSIGMA of the ``data_npix`` most probable
+        pixels with finite distance. Returns None if there are too few pixels.
+        """
+        import healpy as hp
+        prob, distmu, distsig = map(np.asarray, (prob, distmu, distsig))
+        if hp.npix2nside(len(prob)) != self.downsample_nside:
+            raise ValueError(f"Skymap has NSIDE={hp.npix2nside(len(prob))}; "
+                             f"the model needs NSIDE={self.downsample_nside} "
+                             "(use ligo-skymap-flatten --nside).")
+        finite = np.flatnonzero(np.isfinite(distmu))
+        if len(finite) < self.data_npix:
+            return None
+        top = finite[np.argsort(prob[finite])[::-1][:self.data_npix]]
+        ra, dec = hp.pix2ang(self.downsample_nside, top, lonlat=True)
+        return np.concatenate((ra, dec, prob[top], distmu[top], distsig[top]))
+
+    # ------------------------------------------------------------------ data
+    @staticmethod
+    def _labels_for_dir(path):
+        """
+        True parameters for every localized event in one simulation directory,
+        keyed by coinc_event_id (the skymap file name).
+
+        Rows are joined on IDs, never on row order: bayestar.tsv gives
+        coinc_event_id -> simulation_id, and coinc.xml's sim_inspiral table
+        gives simulation_id -> masses and distance.
+        """
+        from gwpy.table import Table
+        sim = Table.read(os.path.join(path, 'coinc.xml'),
+                         tablename='sim_inspiral:table').to_pandas()
+        sim = sim[['simulation_id', 'mass1', 'mass2', 'distance']]
+        stats = pd.read_csv(os.path.join(path, 'bayestar.tsv'), sep='\t', skiprows=1)
+        stats = stats.rename(columns={'area(50)': 'area_50', 'area(90)': 'area_90'})
+        keep = ['coinc_event_id', 'simulation_id', 'snr', 'distmean', 'diststd', 'area_50', 'area_90']
+        det = stats[[c for c in keep if c in stats.columns]].merge(sim, on='simulation_id', how='inner')
+        det = det.rename(columns={'distance': 'dist_true'})
+        det['coinc_event_id'] = det['coinc_event_id'].astype(int)
+        det['sim_dir'] = os.path.abspath(path)
+        return det
+
+    def load_simulation_data(self, sim_dirs, det_data_file=None, inj_data_file=None,
+                             snr_threshold=8, overwrite=True):
+        """
+        Load simulation directories made by run_simulation as training data.
+
         Parameters
         ----------
-        sim_dirs : list
-            List of paths to simulation output directories
-        det_data_file : str, optional
-            Path to existing detected simulation data, or name of file to write data to
-        inj_data_file : str, optional
-            Path to existing injected simulation data, or name of file to write data to
+        sim_dirs : list of str
+            Simulation output directories.
+        det_data_file, inj_data_file : str, optional
+            CSV caches of the detected-event table and the injection table.
+            Read if they exist; otherwise built and (if overwrite) written.
         snr_threshold : float, optional
-            Network SNR threshold for IFO detection
+            Network SNR cut applied to the training set.
         overwrite : bool, optional
-            Flag to overwrite existing files
+            Write the caches when they are built.
         """
-        if det_data_file != None and inj_data_file != None:
+        from gwpy.table import Table
+
+        if det_data_file and inj_data_file and os.path.exists(det_data_file) \
+                and os.path.exists(inj_data_file):
             det = pd.read_csv(det_data_file)
             inj = pd.read_csv(inj_data_file)
         else:
-            print('Both output files not provided, loading simulations')
-            for i in tqdm(range(len(sim_dirs))):
-                if not i:
-                    sim = Table.read(sim_dirs[i]+'/coinc.xml', tablename='sim_inspiral:table').to_pandas()[['distance', 'mass1', 'mass2']]
-                    inj = Table.read(sim_dirs[i]+'/inj.xml', tablename='sim_inspiral:table').to_pandas()[['mass1', 'mass2', 'distance']]
-                    stats = pd.read_csv(sim_dirs[i]+'/bayestar.tsv', sep='\t', skiprows=1).sort_values('simulation_id')[['snr', 'distmean', 'diststd', 'area(50)', 'area(90)']].reset_index(drop=True)
-                else:
-                    sim = pd.concat([sim, Table.read(sim_dirs[i]+'/coinc.xml', tablename='sim_inspiral:table').to_pandas()[['distance', 'mass1', 'mass2']]], ignore_index=True)
-                    inj = pd.concat([inj, Table.read(sim_dirs[i]+'/inj.xml', tablename='sim_inspiral:table').to_pandas()[['mass1', 'mass2', 'distance']]], ignore_index=True)
-                    stats = pd.concat([stats, pd.read_csv(sim_dirs[i]+'/bayestar.tsv', sep='\t', skiprows=1).sort_values('simulation_id')[['snr', 'distmean', 'diststd', 'area(50)', 'area(90)']].reset_index(drop=True)], ignore_index=True)
-        
-            det = pd.concat([sim[['mass1', 'mass2', 'distance']], stats[['distmean', 'diststd', 'area(50)', 'area(90)', 'snr']]], axis=1).rename(columns={'distance':'dist_true', 'area(50)':'area_50', 'area(90)':'area_90'})
-            if overwrite:
+            det = pd.concat([self._labels_for_dir(p) for p in sim_dirs], ignore_index=True)
+            inj = pd.concat([Table.read(os.path.join(p, 'inj.xml'), tablename='sim_inspiral:table')
+                             .to_pandas()[['mass1', 'mass2', 'distance']] for p in sim_dirs],
+                            ignore_index=True)
+            if overwrite and det_data_file and inj_data_file:
                 det.to_csv(det_data_file, index=False)
                 inj.to_csv(inj_data_file, index=False)
 
-        gw_input = []
-        pass_mask = []
-        index = -1
-        for path in sim_dirs:
-            print(f'Loading {path}...', flush=True)
-            for fitsfile in tqdm(glob(path+'/downsamples/*_downsample_nside*.fits.gz')):
-                index += 1
-                prob, distnorm, distmu, distsig = hp.read_map(fitsfile, (0, 1, 2, 3))
-                finite_mask = np.isfinite(distmu)
-                if np.sum(finite_mask) < self.data_npix:
-                    pass_mask.append(False)
-                    continue
-                pix_id_masked = np.flip(np.argsort(prob[finite_mask]))[:self.data_npix]
-                pix_id = np.arange(len(prob))[finite_mask][pix_id_masked]
-                pix_ra, pix_dec = hp.pix2ang(self.downsample_nside, pix_id, lonlat=True)
-                pix_prob = prob[pix_id]
-                pix_dist = distmu[pix_id]
-                pix_sig = distsig[pix_id]
-                data_vector = np.concatenate((pix_ra, pix_dec, pix_prob, pix_dist, pix_sig))
-                if len(data_vector)!=5*self.data_npix:
-                    print(np.sum(finite_mask))
-                gw_input.append(data_vector)
-                pass_mask.append(True)
-        
-        self.chirp_inject = ((inj['mass1'].to_numpy()*inj['mass2'].to_numpy())**(0.6))*(inj['mass1'].to_numpy()+inj['mass2'].to_numpy())**(-0.2)
-        gw_output = ((det['mass1'].to_numpy()*det['mass2'].to_numpy())**(0.6))*(det['mass1'].to_numpy()+det['mass2'].to_numpy())**(-0.2)
-        print('Number events after skymap loading:', len(self.gw_output))
-        
-        self.pass_mask = np.array(pass_mask)
-        snr_mask = (det['snr']>=snr_threshold)[self.pass_mask]
-        self.gw_output = gw_output[self.pass_mask][snr_mask]
-        self.gw_input = np.array(gw_input)[snr_mask]
-        print('Number events after SNR cut:', len(self.gw_output))
+        lookup = {(r.sim_dir, int(r.coinc_event_id)): i for i, r in enumerate(det.itertuples())}
 
-    def train(self, model_path, nbins=240, mchirp_max=120., save=True):
+        X, rows, n_missing, n_small = [], [], 0, 0
+        for path in sim_dirs:
+            ds_dir = _downsample_dir(path, self.downsample_nside)
+            files = sorted(glob(os.path.join(ds_dir, f'*_downsample_nside{self.downsample_nside}.fits*')))
+            if not files:
+                raise FileNotFoundError(f"No downsampled skymaps in {ds_dir}")
+            for f in files:
+                cid = int(os.path.basename(f).split('_')[0])
+                key = (os.path.abspath(path), cid)
+                if key not in lookup:
+                    n_missing += 1
+                    continue
+                vec = self.features(*_read_flat_map(f))
+                if vec is None:
+                    n_small += 1
+                    continue
+                X.append(vec)
+                rows.append(lookup[key])
+
+        det = det.iloc[rows].reset_index(drop=True)
+        X = np.array(X)
+        snr_ok = (det['snr'] >= snr_threshold).to_numpy()
+        self.gw_input = X[snr_ok]
+        self.gw_output = chirp_mass(det['mass1'], det['mass2'])[snr_ok]
+        self.train_table = det[snr_ok].reset_index(drop=True)
+        self.chirp_inject = chirp_mass(inj['mass1'], inj['mass2'])
+        print(f"Skymaps used: {len(rows)} (no label: {n_missing}, too few pixels: {n_small})")
+        print(f"Events after SNR >= {snr_threshold}: {len(self.gw_output)}")
+
+    # ------------------------------------------------------------------ model
+    def train(self, model_path, nbins=240, mchirp_max=120., save=True, **rf_kwargs):
         """
-        Train Random Forest Classifier using simulated training data
-    
+        Train (or load, if ``model_path``.dat exists) the Random Forest classifier.
+
         Parameters
         ----------
         model_path : str
-            Path to existing pre-trained model data, or name of file to write model to
+            Model file name without the .dat extension.
         nbins : int, optional
-            Number of bins (classes) used in the classifier
+            Number of chirp-mass bins.
         mchirp_max : float, optional
-            Maximum source chirp mass fitted by the classifier
+            Upper edge of the chirp-mass grid (solar masses).
         save : bool, optional
-            Flag to save trained model
+            Save the trained model.
+        rf_kwargs : dict
+            Passed to RandomForestClassifier (e.g. n_estimators, random_state, n_jobs).
         """
-        model_path_file = f'{model_path}.dat'
-        if os.path.exists(model_path_file):
-            with open(model_path_file, 'rb') as f:
-                self.clf = pickle.load(f)
-            print('Model Loaded')
-        else:
-            grid = np.linspace(0, mchirp_max, num=nbins, endpoint=True)
-            midpoints = grid[:-1] + mchirp_max/nbins
-            
-            train_bins = np.digitize(self.gw_output, grid)
-            missing_no = np.setdiff1d(np.arange(1, nbins), train_bins)
-            self.clf = RandomForestClassifier().fit(self.gw_input, train_bins)
-            self.clf.missing_bins = missing_no
-            self.clf.m_array = midpoints
-            print('Training Complete')
-            if save:
-                with open(model_path_file, 'wb') as f:
-                    pickle.dump(self.clf, f)
+        model_file = f'{model_path}.dat'
+        if os.path.exists(model_file):
+            self.load(model_file)
+            print('Model loaded:', model_file)
+            return
+
+        from sklearn.ensemble import RandomForestClassifier
+        edges = np.linspace(0, mchirp_max, nbins + 1)
+        y = np.clip(np.digitize(self.gw_output, edges) - 1, 0, nbins - 1)  # bin index 0..nbins-1
+        self.clf = RandomForestClassifier(**rf_kwargs).fit(self.gw_input, y)
+        self.edges = edges
+        self.midpoints = 0.5 * (edges[:-1] + edges[1:])
+        print('Training complete')
+        if save:
+            self.save(model_file)
+
+    def save(self, model_file):
+        import sklearn
+        with open(model_file, 'wb') as f:
+            pickle.dump(dict(format=MODEL_FORMAT_VERSION, clf=self.clf, edges=self.edges,
+                             data_npix=self.data_npix, downsample_nside=self.downsample_nside,
+                             sklearn_version=sklearn.__version__), f)
+
+    def load(self, model_file):
+        import sklearn
+        with open(model_file, 'rb') as f:
+            m = pickle.load(f)
+        if not isinstance(m, dict) or m.get('format') != MODEL_FORMAT_VERSION:
+            raise ValueError("Old-format model file: retrain with this version of mass_estimation.")
+        if m['sklearn_version'] != sklearn.__version__:
+            print(f"⚠️ Model trained with scikit-learn {m['sklearn_version']}, "
+                  f"running {sklearn.__version__}.")
+        self.clf, self.edges = m['clf'], m['edges']
+        self.data_npix, self.downsample_nside = m['data_npix'], m['downsample_nside']
+        self.midpoints = 0.5 * (self.edges[:-1] + self.edges[1:])
 
     def predict_mass(self, downsample_skymap):
         """
-        Predict the chirp mass of a single event using a trained classifier
-    
+        Chirp-mass PDF for one event.
+
         Parameters
         ----------
-        dowmsaple_skymap : str
-            Path to skymap of event to be estimated.
-            Skymap must be flat resolution and downsampled to the correct NSIDE according to the trained model.
-            Use ligo-skymap-flatten to do this first.
+        downsample_skymap : str
+            Flat skymap at the model's NSIDE (``ligo-skymap-flatten --nside``).
 
         Returns
-        ----------
+        -------
         pdf : numpy.ndarray
-            Discrete probability distribution for the estimated event
+            Probability per chirp-mass bin (sums to 1).
         midpoints : numpy.ndarray
-            Midpoints of the chirp mass bins in Solar Masses
+            Bin centres in solar masses (detector frame).
         """
-        prob, distnorm, distmu, distsig = hp.read_map(downsample_skymap, (0, 1, 2, 3))
-        finite_mask = np.isfinite(distmu)
-        pix_id_masked = np.flip(np.argsort(prob[finite_mask]))[:self.data_npix]
-        pix_id = np.arange(len(prob))[finite_mask][pix_id_masked]
-        pix_ra, pix_dec = hp.pix2ang(self.downsample_nside, pix_id, lonlat=True)
-        pix_prob = prob[pix_id]
-        pix_dist = distmu[pix_id]
-        pix_sig = distsig[pix_id]
-        data_vector = np.concatenate((pix_id, pix_prob, pix_dist, pix_sig))
-        test_event = [data_vector]
-        
-        pdf = self.clf.predict_proba(test_event)[0]
-        if self.clf.missing_bins.shape[0]:
-            for c in self.clf.missing_bins:
-                pdf = np.insert(pdf, c-1, 0.)
-        return pdf, self.clf.midpoints
+        vec = self.features(*_read_flat_map(downsample_skymap))
+        if vec is None:
+            raise ValueError("Skymap has fewer finite-distance pixels than data_npix.")
+        proba = self.clf.predict_proba([vec])[0]
+        pdf = np.zeros(len(self.midpoints))
+        pdf[self.clf.classes_.astype(int)] = proba  # bins never seen in training stay 0
+        return pdf, self.midpoints
 
+
+def summarize_pdf(pdf, midpoints):
+    """Median and 68% interval of a binned PDF."""
+    cdf = np.cumsum(pdf) / np.sum(pdf)
+    q = lambda p: float(np.interp(p, cdf, midpoints))
+    return dict(mchirp_median=q(0.5), mchirp_p16=q(0.16), mchirp_p84=q(0.84),
+                mchirp_mode=float(midpoints[np.argmax(pdf)]))
+
+
+def estimate_chirp_mass(skymap, model_file):
+    """
+    Download (if a URL) and flatten an LVK skymap, then estimate its chirp mass.
+
+    The model was trained on BAYESTAR skymaps, so use the event's BAYESTAR map
+    when available; other PE maps (e.g. Bilby) are a different input distribution.
+
+    Returns a dict with mchirp_median, mchirp_p16, mchirp_p84, mchirp_mode,
+    plus 'pdf' and 'midpoints'.
+    """
+    from astropy.utils.data import download_file
+
+    est = MassEstimator()
+    est.load(model_file)
+    if 'bayestar' not in os.path.basename(str(skymap)).lower():
+        print("⚠️ Mass model was trained on BAYESTAR skymaps; this map is not "
+              "BAYESTAR, so the estimate may be biased.")
+    path = download_file(skymap, cache=True) if str(skymap).startswith('http') else skymap
+    with tempfile.TemporaryDirectory() as tmp:
+        flat = os.path.join(tmp, 'flat.fits.gz')
+        _run(['ligo-skymap-flatten', '--nside', str(est.downsample_nside), path, flat])
+        pdf, mid = est.predict_mass(flat)
+    out = summarize_pdf(pdf, mid)
+    out.update(pdf=pdf, midpoints=mid)
+    return out

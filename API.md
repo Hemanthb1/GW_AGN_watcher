@@ -257,29 +257,44 @@ Filter crossmatched AGNs within given GW redshift ranges.
 
 ---
 
-### 10. `mass_estimation` - Mass Classification
+### 10. `mass_estimation` - Chirp-Mass Estimation
 
-#### Class: `MassEstimator`
+Estimates an event's (detector-frame) chirp mass from its public skymap with a Random Forest
+ordinal classifier trained on BAYESTAR simulations. Written by Isaac McMahon (2026), based on
+the ordinal-classification photo-z method of https://doi.org/10.1093/mnras/stv1567.
 
-Handle chirp mass classification using machine learning.
+**In the pipeline:**
+```python
+run_pipeline(skymap_url, milliquas_csv,
+             mass_model="models/mchirp_v1.dat",
+             mass_skymap_url=bayestar_url)   # optional; model is trained on BAYESTAR maps
+```
+Adds `mchirp_median`, `mchirp_p16`, `mchirp_p84` to the final candidates. A failed estimate
+prints a warning and does not stop the search.
 
-**Constructor:** `MassEstimator(data_npix, downsample_nside)`
+**Training** (needs lalsuite + ligo.skymap command-line tools):
+```bash
+python scripts/train_mass_model.py simulate --n-events 20000 --outdir sims/run01 --jobs 8
+python scripts/train_mass_model.py train --sims "sims/run*" --model models/mchirp_v1
+```
 
-**Methods:**
+#### `run_simulation(n_events, outdir, min_mass, max_mass, max_distance, snr_threshold, downsample_nside, gps_start, jobs)`
+Inject, detect and localize CBCs with BAYESTAR, then flatten the skymaps to `downsample_nside`.
+Stops on the first failing command.
 
-- `load_simulation_data(sim_dirs, det_data_file, inj_data_file, snr_threshold, overwrite)`
-  - Load BAYESTAR simulation data for training
+#### Class: `MassEstimator(data_npix=20, downsample_nside=8)`
+- `features(prob, distmu, distsig)`: feature vector (RA, Dec, prob, DISTMU, DISTSIGMA of the
+  `data_npix` most probable pixels); used for both training and prediction.
+- `load_simulation_data(sim_dirs, det_data_file=None, inj_data_file=None, snr_threshold=8, overwrite=True)`:
+  pairs each skymap with its true masses by `coinc_event_id` / `simulation_id`.
+- `train(model_path, nbins=240, mchirp_max=120., save=True, **rf_kwargs)`: saves `model_path.dat`
+  with the model, bin edges, `data_npix`, `downsample_nside` and the scikit-learn version.
+- `load(model_file)`, `save(model_file)`
+- `predict_mass(downsample_skymap)` → `pdf` (sums to 1), `midpoints` (bin centres, Msun)
 
-- `train(model_path, nbins, mchirp_max, save)`
-  - Train Random Forest Classifier
-
-- `predict_mass(downsample_skymap)`
-  - Predict chirp mass PDF for a single event
-  - **Returns:** `pdf` (ndarray), `midpoints` (ndarray)
-
-#### `run_simulation(n_events, outdir, min_mass, max_mass, max_distance, snr_threshold, downsample_nside)`
-
-Run BAYESTAR simulations for training data generation.
+#### `estimate_chirp_mass(skymap, model_file)`
+Downloads/flattens a skymap and returns `mchirp_median`, `mchirp_p16`, `mchirp_p84`,
+`mchirp_mode`, `pdf`, `midpoints`.
 
 ---
 
@@ -302,7 +317,7 @@ conn = db.get_alerce_connection()
 
 ### 12. `main_pipeline` - End-to-End Pipeline
 
-#### `run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma")`
+#### `run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma", mass_model=None, mass_skymap_url=None)`
 
 Execute the complete GW-AGN crossmatching pipeline.
 
