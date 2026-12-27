@@ -8,9 +8,10 @@ import importlib
 from . import radecligo, findminclust, divide, mainquery, match_milliquas
 from . import redshift, classifiers, detections, extinction
 from .db import check_alerce_tap
+from . import mass_estimation
 
 
-def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
+def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma", mass_model=None, mass_skymap_url=None):
     """
     Run the GW-AGN crossmatching pipeline for one LVK skymap.
 
@@ -22,6 +23,17 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
         (no sources, no AGN match, nothing passing a cut) ``candidates`` holds
         whatever was left at that stage (possibly empty) and ``viewer_url`` is
         ``None``.
+
+    Parameters
+    ----------
+    mass_model : str, optional
+        Path to a trained chirp-mass model (``mass_estimation``). If given, the
+        event's chirp mass is estimated and added to the final candidates as
+        ``mchirp_median``, ``mchirp_p16``, ``mchirp_p84``.
+    mass_skymap_url : str, optional
+        Skymap for the mass estimate (default: ``skymap_url``). The model is
+        trained on BAYESTAR maps, so pass the event's BAYESTAR map when the
+        search uses another one (e.g. Bilby).
     """
     print("🚀 Starting GW–AGN crossmatching pipeline...")
     print(f"🔗 Skymap: {skymap_url}")
@@ -30,6 +42,16 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
     # --- Step 1: Download and process skymap ---
     skymap, skymap1, ra_deg, dec_deg, mjd_obs, event_name = radecligo.radecligo(skymap_url)
     print(f"✅ Loaded skymap '{event_name}' with {len(skymap1)} pixels in 90% region.\n")
+
+    # --- Step 1b (optional): chirp-mass estimate from the skymap ---
+    mass = None
+    if mass_model:
+        try:
+            mass = mass_estimation.estimate_chirp_mass(mass_skymap_url or skymap_url, mass_model)
+            print(f"✅ Chirp mass (detector frame): {mass['mchirp_median']:.1f} "
+                  f"[{mass['mchirp_p16']:.1f}, {mass['mchirp_p84']:.1f}] Msun (68%).\n")
+        except Exception as e:
+            print(f"⚠️ Chirp-mass estimate failed: {e}\n")
 
     # --- Step 2: Find clusters in the skymap ---
     num = findminclust.find_min_clusters(skymap1)
@@ -123,6 +145,10 @@ def run_pipeline(skymap_url, milliquas_csv, sigma_cut="2sigma"):
     suffix = "&count=true&page=1&perPage=1000&sortDesc=true&selectedClassifier=stamp_classifier"
     url = "https://alerce.online/?" + "&".join(f"oid={i}" for i in final_cand.oid) + suffix
     print(f"🔗 Final ALeRCE viewer link generated.\n")
+
+    if mass is not None:
+        for k in ("mchirp_median", "mchirp_p16", "mchirp_p84"):
+            final_cand[k] = mass[k]
 
     print("🏁 Pipeline completed successfully.")
     return final_cand, ra_deg, dec_deg, url, mjd_obs
