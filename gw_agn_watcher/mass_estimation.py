@@ -79,12 +79,15 @@ def run_simulation(n_events, outdir='simulation_output', min_mass=1.2, max_mass=
     gps_start : int, optional
         Start time; use different values for different runs so IDs and times differ.
     jobs : int, optional
-        Parallel jobs for bayestar-realize-coincs / bayestar-localize-coincs.
+        Parallel jobs for bayestar-realize-coincs (localization uses OpenMP threads).
     """
     if os.path.exists(outdir):
         raise FileExistsError(f"Output directory already exists: {outdir}")
-    os.mkdir(outdir)
-    j = f"-j {jobs}" if jobs > 1 else ""
+    os.makedirs(outdir)
+    # Only bayestar-realize-coincs takes a jobs option. bayestar-localize-coincs
+    # has none (it uses OpenMP threads; limit them with OMP_NUM_THREADS).
+    # Write it as "--jobs=N": with "-j N" the value can be read as a file name.
+    j = f"--jobs={jobs}" if jobs > 1 else ""
 
     _run(f'''lalapps_inspinj --output {outdir}/inj.xml --f-lower 25 --waveform TaylorF2threePointFivePN \
         --t-distr uniform --time-step 1 --gps-start-time {gps_start} --gps-end-time {int(gps_start + n_events)} \
@@ -98,7 +101,7 @@ def run_simulation(n_events, outdir='simulation_output', min_mass=1.2, max_mass=
         --reference-psd {outdir}/psd.xml --detector H1 L1 V1 \
         --measurement-error gaussian-noise --snr-threshold 2.0 \
         --net-snr-threshold {snr_threshold} --min-triggers 2''')
-    _run(f'bayestar-localize-coincs {j} -o {outdir}/ {outdir}/coinc.xml')
+    _run(f'bayestar-localize-coincs -o {outdir}/ {outdir}/coinc.xml')
     _run(f'{_ligolw_sqlite()} --preserve-ids --replace --database {outdir}/coinc.sqlite {outdir}/coinc.xml')
     _run(f'ligo-skymap-stats -o {outdir}/bayestar.tsv --database {outdir}/coinc.sqlite '
          f'{outdir}/*.fits --contour 50 90 --area 10 100')
